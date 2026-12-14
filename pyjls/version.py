@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-__version__ = "0.19.3"
+__version__ = "0.19.4"
 
 __title__ = "pyjls"
 __description__ = 'Joulescope™ file format'

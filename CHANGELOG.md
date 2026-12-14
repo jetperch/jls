@@ -4,6 +4,21 @@
 This file contains the list of changes made to the JLS project.
 
 
+## 0.19.4
+
+2026 Dec 14
+
+* Fixed the FSR writer dropping the end of a signal at close (#17).
+  When the final data at a summary level was too short for a complete
+  summary entry, close skipped that level's index entry.  Readers then
+  reported a shorter length and could not reach the last samples, even
+  though they were in the file.  Close now writes the last entry of each
+  summary level as a partial entry that covers only the samples present.
+  Earlier readers, including 0.19.3, read these files and report the
+  full length.  Files already written keep their shortened length:
+  repair does not recover the unindexed samples.
+
+
 ## 0.19.3
 
 2026 Nov 19

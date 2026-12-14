@@ -1755,7 +1755,8 @@ int32_t jls_core_repair_fsr(struct jls_core_s * self, uint16_t signal_id) {
 
         struct jls_fsr_index_s * r = lvl->index;
         rc = jls_raw_seek_end(self->raw);
-        uint64_t summary_entries = lvl->summary->header.entry_count / signal_def->summary_decimate_factor;
+        uint64_t summary_entries = ((uint64_t) lvl->summary->header.entry_count + signal_def->summary_decimate_factor - 1)
+                / signal_def->summary_decimate_factor;  // as jls_core_fsr_summaryN()
         if (rc) {
             repair_fsr_abort(signal_info);
             return rc;
@@ -1831,7 +1832,8 @@ int32_t jls_core_repair_fsr(struct jls_core_s * self, uint16_t signal_id) {
             JLS_LOGW("repair_fsr signal_id %d invalid data chunk at %" PRIi64, (int) signal_id, offset);
             break;
         }
-        uint64_t summary_entries = d->header.entry_count / signal_def->sample_decimate_factor;
+        uint64_t summary_entries = ((uint64_t) d->header.entry_count + signal_def->sample_decimate_factor - 1)
+                / signal_def->sample_decimate_factor;  // as jls_core_fsr_summary1()
         if (!skip_summary && !repair_fsr_has_room(fsr, 1, summary_entries)) {
             JLS_LOGW("repair_fsr signal_id %d: inconsistent data chunk at %" PRIi64, (int) signal_id, offset);
             break;

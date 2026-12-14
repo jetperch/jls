@@ -512,6 +512,97 @@ static void test_summary_std_after_gap(void **state) {
     remove(filename);
 }
 
+// Issue #17: close must index a tail too short for an upper-level summary entry.
+static void fsr_tail_check(struct jls_signal_def_s * s, uint32_t n, uint32_t chunk) {
+    struct jls_wr_s * wr = wr_open(s);
+    float * d = malloc((size_t) n * sizeof(float));
+    for (uint32_t i = 0; i < n; ++i) {
+        d[i] = (float) i;
+    }
+    for (uint32_t i = 0; i < n; i += chunk) {
+        uint32_t k = ((n - i) < chunk) ? (n - i) : chunk;
+        assert_int_equal(0, jls_wr_fsr_f32(wr, 1, i, d + i, k));
+    }
+    assert_int_equal(0, jls_wr_close(wr));
+
+    // A level above 1 needs a lower level that flushed, or a full entry:
+    // close must not cascade a lone partial entry up to the top level.
+    struct jls_raw_s * raw = NULL;
+    struct jls_chunk_header_s hdr;
+    uint32_t payload_max = 1 << 20;
+    uint8_t * payload = malloc(payload_max);
+    uint32_t chunks[JLS_SUMMARY_LEVEL_COUNT] = {0};
+    uint32_t last_entries[JLS_SUMMARY_LEVEL_COUNT] = {0};
+    assert_int_equal(0, jls_raw_open(&raw, filename, "r"));
+    while (0 == jls_raw_rd(raw, &hdr, payload_max, payload)) {
+        if (JLS_TAG_TRACK_FSR_SUMMARY == hdr.tag) {
+            uint8_t level = hdr.chunk_meta >> 12;
+            ++chunks[level];
+            last_entries[level] = ((struct jls_payload_header_s *) payload)->entry_count;
+            assert_true(last_entries[level] > 0);  // readers reject empty summaries
+        }
+    }
+    jls_raw_close(raw);
+    free(payload);
+
+    struct jls_rd_s * rd = NULL;
+    struct jls_signal_def_s * signals = NULL;
+    uint16_t signal_count = 0;
+    int64_t length = 0;
+    float tail[16];
+    double stats[4][JLS_SUMMARY_FSR_COUNT];
+    assert_int_equal(0, jls_rd_open(&rd, filename));
+    assert_int_equal(0, jls_rd_signals(rd, &signals, &signal_count));
+    assert_int_equal(2, signal_count);  // with the reserved signal 0
+    assert_true(chunks[1] > 0);
+    for (int level = 2; level < JLS_SUMMARY_LEVEL_COUNT; ++level) {
+        if (chunks[level]) {
+            assert_true((chunks[level - 1] > 1) || (last_entries[level - 1] >= signals[1].summary_decimate_factor));
+        }
+    }
+    assert_int_equal(0, jls_rd_fsr_length(rd, 1, &length));
+    assert_int_equal(n, length);
+    uint32_t tail_len = (n < 16) ? n : 16;
+    assert_int_equal(0, jls_rd_fsr_f32(rd, 1, n - tail_len, tail, tail_len));
+    for (uint32_t i = 0; i < tail_len; ++i) {
+        assert_true(tail[i] == d[n - tail_len + i]);
+    }
+    // whole range, then 4 windows: exercises every summary level, tail included
+    assert_int_equal(0, jls_rd_fsr_statistics(rd, 1, 0, n, stats[0], 1));
+    assert_true(fabs(stats[0][JLS_SUMMARY_FSR_MEAN] - (n - 1) / 2.0) < 1e-3 * n);
+    assert_true(stats[0][JLS_SUMMARY_FSR_MAX] == (double) (n - 1));
+    int64_t inc = n / 4;
+    assert_int_equal(0, jls_rd_fsr_statistics(rd, 1, n - 4 * inc, inc, stats[0], 4));
+    assert_true(stats[3][JLS_SUMMARY_FSR_MAX] == (double) (n - 1));
+    jls_rd_close(rd);
+    free(d);
+    remove(filename);
+}
+
+static void test_fsr_tail_index_issue17(void **state) {
+    (void) state;
+    struct jls_signal_def_s s = signal_def(JLS_DATATYPE_F32);  // default sizes
+    s.sample_rate = 100000;
+    fsr_tail_check(&s, 1640864, 10000);  // the issue's reproduction
+}
+
+static void test_fsr_tail_index(void **state) {
+    (void) state;
+    // level 1: 5120 samples, level 2: 51200 samples, level 3: 512000 samples
+    const uint32_t lengths[] = {
+            100, 5120 + 100, 5120 + 1000, 51200 + 100, 51200 + 1000, 51200 + 5120,
+            51200 + 5120 + 100, 512000 + 100, 512000 + 51200 + 1000,
+    };
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
+        struct jls_signal_def_s s = signal_def(JLS_DATATYPE_F32);
+        s.samples_per_data = 1024;
+        s.sample_decimate_factor = 128;
+        s.entries_per_summary = 40;
+        s.summary_decimate_factor = 10;
+        fsr_tail_check(&s, lengths[i], 1000);
+    }
+}
+
 // W6: a signal_def IO error latches, so retry and writes cannot crash.
 static void test_signal_def_io_error(void **state) {
     (void) state;
@@ -749,6 +840,8 @@ int main(int argc, char * argv[]) {
             cmocka_unit_test(test_utc_top_level),
             cmocka_unit_test(test_anno_close_counts),
             cmocka_unit_test(test_summary_std_after_gap),
+            cmocka_unit_test(test_fsr_tail_index_issue17),
+            cmocka_unit_test(test_fsr_tail_index),
             cmocka_unit_test(test_signal_def_io_error),
             cmocka_unit_test(test_open_io_error),
             cmocka_unit_test(test_io_fault_fsr),

@@ -210,7 +210,9 @@ static int32_t wr_index(struct jls_core_fsr_s * self, uint8_t level) {
 
 static int32_t wr_summary(struct jls_core_fsr_s * self, uint8_t level) {
     struct jls_core_fsr_level_s * dst = self->level[level];
-    if (!dst->summary->header.entry_count) {
+    // Gate on the index: a short tail adds an index entry but no summary
+    // entry, and must still be reachable from the top level (issue #17).
+    if (!dst->index->header.entry_count) {
         return 0;
     }
     int64_t pos_next = jls_raw_chunk_tell(self->parent->parent->raw);
@@ -222,7 +224,12 @@ static int32_t wr_summary(struct jls_core_fsr_s * self, uint8_t level) {
             + ((uint64_t) dst->summary->header.entry_count * JLS_SUMMARY_FSR_COUNT * summary_entry_size(self)) / 8);
     ROE(jls_core_wr_summary(self->parent->parent, self->parent->signal_def.signal_id, JLS_TRACK_TYPE_FSR, level,
                             p_start, payload_len));
-    if ((level + 1) < JLS_SUMMARY_LEVEL_COUNT) {  // the top level is a sink
+    // The top level is a sink.  Cascade into an existing level, which must
+    // index this chunk, or for a full entry.  A lone partial entry would
+    // only add redundant levels up to the top.
+    if (((level + 1) < JLS_SUMMARY_LEVEL_COUNT)
+            && (self->level[level + 1]
+                || (dst->summary->header.entry_count >= self->parent->signal_def.summary_decimate_factor))) {
         ROE(jls_core_fsr_summaryN(self, level + 1, pos_next));
     }
 
@@ -317,13 +324,17 @@ static void summary_entry_add(struct jls_core_fsr_s * self, uint8_t level,
 #define SUMMARYN_BODY_TEMPLATE()                                                            \
     for (uint32_t idx = 0; idx < summaries_per; ++idx) {                                    \
         uint32_t sample_idx = idx * self->parent->signal_def.summary_decimate_factor;                      \
+        uint32_t entry_samples = src_count - sample_idx;  /* the final entry may be partial */ \
+        if (entry_samples > self->parent->signal_def.summary_decimate_factor) {             \
+            entry_samples = self->parent->signal_def.summary_decimate_factor;               \
+        }                                                                                   \
         uint32_t count = 0;                                                                 \
         double v;                                                                           \
         double v_mean = 0.0;                                                                \
         double v_min = DBL_MAX;                                                             \
         double v_max = -DBL_MAX;                                                            \
         double v_var = 0.0;                                                                 \
-        for (uint32_t sample = 0; sample < self->parent->signal_def.summary_decimate_factor; ++sample) {   \
+        for (uint32_t sample = 0; sample < entry_samples; ++sample) {                       \
             uint32_t offset = sample_idx * JLS_SUMMARY_FSR_COUNT;                           \
             v = src_data[offset + JLS_SUMMARY_FSR_MEAN];                                    \
             if (isfinite(v)) {                                                              \
@@ -346,7 +357,7 @@ static void summary_entry_add(struct jls_core_fsr_s * self, uint8_t level,
         } else {                                                                            \
             v_mean /= count;                                                                    \
             sample_idx = idx * self->parent->signal_def.summary_decimate_factor;                               \
-            for (uint32_t sample = 0; sample < self->parent->signal_def.summary_decimate_factor; ++sample) {   \
+            for (uint32_t sample = 0; sample < entry_samples; ++sample) {                   \
                 uint32_t offset = sample_idx * JLS_SUMMARY_FSR_COUNT;                           \
                 double v = src_data[offset + JLS_SUMMARY_FSR_MEAN];                             \
                 if (isfinite(v)) {  /* skip gaps, as the mean loop does */                      \
@@ -382,7 +393,9 @@ int32_t jls_core_fsr_summaryN(struct jls_core_fsr_s * self, uint8_t level, int64
     if (src_count > src->summary_entries) {
         src_count = src->summary_entries;
     }
-    uint32_t summaries_per = src_count / self->parent->signal_def.summary_decimate_factor;
+    // Round up: close writes a short tail as a final partial entry (issue #17).
+    uint32_t summary_decimate_factor = self->parent->signal_def.summary_decimate_factor;
+    uint32_t summaries_per = (src_count + summary_decimate_factor - 1) / summary_decimate_factor;
     if ((dst->index->header.entry_count >= dst->index_entries)
             || (summaries_per > (dst->summary_entries - dst->summary->header.entry_count))) {
         JLS_LOGE("jls_core_fsr_summaryN %d full", (int) level);
@@ -432,7 +445,10 @@ int32_t jls_core_fsr_summary1(struct jls_core_fsr_s * self, int64_t pos) {
     if (self->data->header.entry_count > self->parent->signal_def.samples_per_data) {
         return JLS_ERROR_PARAMETER_INVALID;  // larger than the sample buffer
     }
-    uint32_t summaries_per = (uint32_t) (self->data->header.entry_count / self->parent->signal_def.sample_decimate_factor);
+    // Round up: close writes a short tail as a final partial entry (issue #17).
+    const uint32_t entry_count = self->data->header.entry_count;
+    const uint32_t sample_decimate_factor = self->parent->signal_def.sample_decimate_factor;
+    uint32_t summaries_per = (entry_count + sample_decimate_factor - 1) / sample_decimate_factor;
     // Bound every append: repair feeds file-provided counts, and a failed flush leaves the buffers full.
     if ((dst->index->header.entry_count >= dst->index_entries)
             || (summaries_per > (dst->summary_entries - dst->summary->header.entry_count))) {
@@ -449,13 +465,17 @@ int32_t jls_core_fsr_summary1(struct jls_core_fsr_s * self, int64_t pos) {
     dst->index->offsets[dst->index->header.entry_count++] = pos;
 
     for (uint32_t idx = 0; idx < summaries_per; ++idx) {
-        uint32_t sample_idx = idx * self->parent->signal_def.sample_decimate_factor;
+        uint32_t sample_idx = idx * sample_decimate_factor;
+        uint32_t entry_samples = entry_count - sample_idx;
+        if (entry_samples > sample_decimate_factor) {
+            entry_samples = sample_decimate_factor;
+        }
         uint32_t count = 0;
         double v_mean = 0.0;
         double v_min = DBL_MAX;
         double v_max = -DBL_MAX;
         double v_var = 0.0;
-        for (uint32_t sample = 0; sample < self->parent->signal_def.sample_decimate_factor; ++sample) {
+        for (uint32_t sample = 0; sample < entry_samples; ++sample) {
             double v = data[sample_idx];
             if (isfinite(v)) {
                 ++count;
@@ -476,8 +496,8 @@ int32_t jls_core_fsr_summary1(struct jls_core_fsr_s * self, int64_t pos) {
             v_var = NAN;
         } else {
             v_mean /= count;
-            sample_idx = idx * self->parent->signal_def.sample_decimate_factor;
-            for (uint32_t sample = 0; sample < self->parent->signal_def.sample_decimate_factor; ++sample) {
+            sample_idx = idx * sample_decimate_factor;
+            for (uint32_t sample = 0; sample < entry_samples; ++sample) {
                 double v = data[sample_idx];
                 if (isfinite(v)) {
                     v -= v_mean;

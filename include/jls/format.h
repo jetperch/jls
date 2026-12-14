@@ -650,6 +650,10 @@ struct jls_fsr_index_s {
  * @brief The FSR summary chunk format with f32 values.
  *
  * This summary format is used by all types except u32, u64, i32, i64, f64.
+ *
+ * Since 0.19.4, the last entry of each level in a closed file may be
+ * partial: it summarizes only the samples (or entries) that exist, so the
+ * level indexes the signal's tail.  Earlier writers dropped it.
  */
 struct jls_fsr_f32_summary_s {
     struct jls_payload_header_s header;  ///< The payload
