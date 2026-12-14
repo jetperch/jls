@@ -17,6 +17,9 @@ This file contains the list of changes made to the JLS project.
   Earlier readers, including 0.19.3, read these files and report the
   full length.  Files already written keep their shortened length:
   repair does not recover the unindexed samples.
+* Updated build dependencies: cibuildwheel 4.4.0, gh-action-pypi-publish
+  1.14.3 (security fix), CI Python 3.14, and Cython >=3.0,<4 for
+  source builds.
 
 
 ## 0.19.3
